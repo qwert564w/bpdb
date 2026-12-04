@@ -39,6 +39,7 @@ var (
 	ErrFull     = errors.New("page: not enough space")
 	ErrChecksum = errors.New("page: checksum mismatch")
 	ErrNotFound = errors.New("page: key not found")
+	ErrTooLarge = errors.New("page: entry can never fit in a page")
 )
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
@@ -142,16 +143,35 @@ func (p *Page) Get(key []byte) ([]byte, error) {
 	return p.ValueAt(i), nil
 }
 
-// Insert adds or replaces key. Returns ErrFull if the caller must split.
+// MaxEntry is the largest key+value payload that can ever fit in a page.
+const MaxEntry = Size - headerSize - slotSize - cellHeader
+
+// Insert adds or replaces key. Returns ErrFull if the caller must split, and
+// ErrTooLarge if the entry can never fit. On any error the page is unchanged:
+// a failed replace keeps the old value.
 func (p *Page) Insert(key, val []byte) error {
-	if len(key) > 0xFFFF || len(val) > 0xFFFF {
-		return ErrFull
+	if len(key)+len(val) > MaxEntry || len(key) > 0xFFFF || len(val) > 0xFFFF {
+		return ErrTooLarge
 	}
 	i, found := p.Search(key)
-	if found {
-		p.Delete(key)
-		i, _ = p.Search(key)
+	if !found {
+		return p.insertAt(i, key, val)
 	}
+	old := append([]byte(nil), p.ValueAt(i)...)
+	p.Delete(key)
+	i, _ = p.Search(key)
+	if err := p.insertAt(i, key, val); err != nil {
+		// The old cell fit before, so it fits again after compaction.
+		j, _ := p.Search(key)
+		if rerr := p.insertAt(j, key, old); rerr != nil {
+			panic("page: failed to restore entry after failed replace")
+		}
+		return err
+	}
+	return nil
+}
+
+func (p *Page) insertAt(i int, key, val []byte) error {
 	need := cellHeader + len(key) + len(val) + slotSize
 	if p.FreeSpace() < need {
 		p.compact()

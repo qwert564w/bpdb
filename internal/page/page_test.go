@@ -82,9 +82,6 @@ func TestAgainstModel(t *testing.T) {
 			v := fmt.Sprintf("v%d", rng.Intn(1<<20))
 			if err := p.Insert([]byte(k), []byte(v)); err == nil {
 				model[k] = v
-			} else if _, ok := model[k]; ok {
-				// replace failed after delete: model must drop it too
-				delete(model, k)
 			}
 		case 2:
 			p.Delete([]byte(k))
